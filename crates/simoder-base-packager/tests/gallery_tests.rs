@@ -46,13 +46,26 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     }
 }
 
+fn gallery_repo_root() -> PathBuf {
+    if let Ok(dir) = std::env::var("SIMODER_UI_GALLERY_DIR") {
+        return PathBuf::from(dir);
+    }
+    let sibling = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("ecosystem root")
+        .join("Simoder-UI-Gallery");
+    if sibling.join("scripts").is_dir() {
+        return sibling;
+    }
+    devtools_repo_root().join("mods").join("simoder.ui_gallery")
+}
+
 #[test]
 fn ui_gallery_all_26_pages_render_and_pass_ui_manager_validation_in_luau_vm() {
     let base_root = base_repo_root();
-    let gallery_scripts = devtools_repo_root()
-        .join("mods")
-        .join("simoder.ui_gallery")
-        .join("scripts");
+    let gallery_scripts = gallery_repo_root().join("scripts");
 
     let temp = TempDir::new().expect("tempdir");
     let root = temp.path();
