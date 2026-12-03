@@ -18,8 +18,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SimCity13-Modders/Simoder-Base
-          ref: 6f98f956cb2d7f2b03dca983510cb0b87768b995
+          ref: main
           path: Simoder-Base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SimCity13-Modders/Simoder-UI-Gallery
+          ref: main
+          path: Simoder-UI-Gallery
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -34,4 +40,5 @@ jobs:
       - name: Run Tests
         env:
           SIMODER_BASE_DIR: ${{ github.workspace }}/Simoder-Base
+          SIMODER_UI_GALLERY_DIR: ${{ github.workspace }}/Simoder-UI-Gallery
         run: cargo test -p simoder-base-packager
