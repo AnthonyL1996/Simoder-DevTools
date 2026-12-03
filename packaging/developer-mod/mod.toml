@@ -16,4 +16,3 @@ contractVersion = 2
 
 [tools]
 compiler = "Tools/simoder-build.exe"
-typescript-toolchain = "Tools/toolchains/typescript"

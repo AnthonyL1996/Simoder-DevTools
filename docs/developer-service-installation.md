@@ -4,10 +4,9 @@ Build the DevTools composition targets: `simoder-build` comes from the explicit
 clean pinned `SIMODER_AUTHORING_SOURCE_DIR` checkout, while `sc13-ai-devtools`
 comes from the explicit clean pinned `SIMODER_MCP_SOURCE_DIR` checkout. This
 repository assembles their outputs; each component owns its own sources.
-Authoring regression tests require separately prepared pinned npm
-dependencies in that checkout, as documented by Authoring. Staging does not
-require or copy those dependencies. Install DevTools into a fresh staging
-directory.
+The Authoring checkout uses the shared `Simoder/crates/simoder-typescript`
+crate from a sibling Simoder checkout. Prepare the Rust dependencies for offline
+builds, then install DevTools into a fresh staging directory.
 Also supply the exact clean `SIMODER_MCP_SOURCE_DIR` pinned by
 `cmake/simoder-mcp.lock.cmake`, with its existing .NET dependencies explicitly
 restored as described in that repository. The build never restores implicitly.
@@ -37,23 +36,9 @@ Installation ownership:
 - Authoring compiler/toolchain capabilities: `Tools/` inside the enabled service mod.
 - Compiler, editor definitions and optional examples: the separate DevTools installation.
 
-The service mod registers its authoring worker and TypeScript adapter only while
-enabled. The runtime DLL does not accept a sibling compiler fallback. Install
-Node.js separately and make it available on PATH. TypeScript and TypeScriptToLua
-are separate pinned npm prerequisites for the current TS-to-Luau adapter;
-neither this package nor the runtime DLL embeds Node.js or those compiler packages.
-The packaged adapter, declarations and dependency lock describe how to use them,
-without installing or downloading them automatically.
-
-Before using TypeScript, separately prepare the pinned npm dependencies beside
-the installed adapter in `Tools/toolchains/typescript`, using the approved
-external preparation procedure. Run `npm ci --ignore-scripts` from that directory
-when network access is approved. Do this after package installation; the
-distributable stage remains free of `node_modules`. A globally installed npm
-compiler is not sufficient for the adapter's local imports. The enabled mod's
-registered toolchain path takes precedence over `SIMODER_TYPESCRIPT_TOOLCHAIN`;
-that variable is used only when there is no registered or adjacent adapter.
-No toolchain-discovery behavior is changed by this packaging cleanup.
+TypeScript script mods compile in Simoder and `simoder-build` without Node.js
+or an enabled developer service. The separately maintained Simoder-Base UI
+build still uses its existing prepared Node.js adapter.
 
 Native-resource conversion requires a separately declared and
 installed resource-converter capability.

@@ -80,6 +80,24 @@ relativePath = "templates/minimal-typescript/mod.toml"
 targetCategory = "authoring"
 
 [[components]]
+id = "simoder-runtime"
+repository = "SimCity13-Modders/Simoder"
+relativeSourceDir = "Simoder"
+version = "0.2.0"
+
+[[components.pinnedFiles]]
+relativePath = "Cargo.toml"
+targetCategory = "runtime"
+
+[[components.pinnedFiles]]
+relativePath = "crates/simoder-typescript/Cargo.toml"
+targetCategory = "runtime"
+
+[[components.pinnedFiles]]
+relativePath = "crates/simoder-typescript/src/lib.rs"
+targetCategory = "runtime"
+
+[[components]]
 id = "simoder-mcp"
 repository = "SimCity13-Modders/Simoder-MCP"
 relativeSourceDir = "Simoder-DevTools-MCP"
