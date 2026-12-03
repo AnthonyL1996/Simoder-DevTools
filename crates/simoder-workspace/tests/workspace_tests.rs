@@ -69,7 +69,7 @@ fn real_ecosystem_sources_verify_and_assemble_offline_recording_revisions_and_ha
         assemble_offline_workspace(&lock_path, &sources_root, &out_dir).expect("assemble workspace");
     assert!(manifest.offline_only);
     assert!(manifest.host_tool_only);
-    assert_eq!(manifest.components.len(), 4);
+    assert_eq!(manifest.components.len(), 5);
 
     for comp in &manifest.components {
         assert!(!comp.revision.is_empty());

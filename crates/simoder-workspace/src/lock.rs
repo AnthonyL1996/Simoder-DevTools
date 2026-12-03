@@ -34,7 +34,7 @@ pub struct PinnedComponentFile {
     /// Relative path inside the component checkout.
     #[serde(rename = "relativePath")]
     pub relative_path: String,
-    /// Target workspace subdirectory category (`sdk`, `base`, `authoring`, `mcp`).
+    /// Target workspace subdirectory category (`sdk`, `base`, `authoring`, `runtime`, `mcp`).
     #[serde(rename = "targetCategory")]
     pub target_category: String,
     /// Optional explicit SHA-256 digest pin; verified when present and always recorded in `workspace-manifest.json`.
@@ -46,7 +46,7 @@ pub struct PinnedComponentFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinnedComponent {
-    /// Logical component identifier (`simoder-sdk`, `simoder-base`, `simoder-authoring`, `simoder-mcp`).
+    /// Logical component identifier (`simoder-sdk`, `simoder-base`, `simoder-authoring`, `simoder-runtime`, `simoder-mcp`).
     pub id: String,
     /// Canonical repository slug.
     pub repository: String,
