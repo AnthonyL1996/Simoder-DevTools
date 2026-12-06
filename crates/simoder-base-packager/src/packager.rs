@@ -195,6 +195,7 @@ pub fn parse_and_validate_selector(
             notices += 1;
         } else {
             let valid_exec = entry.path == "mod.toml"
+                || (entry.path.starts_with("locs/") && entry.path.ends_with(".toon"))
                 || (entry.path.starts_with("scripts/") && entry.path.ends_with(".luau"))
                 || (entry.path.starts_with("ui/") && (entry.path.ends_with(".js") || entry.path.ends_with(".ts") || entry.path.ends_with(".d.ts")));
             if !valid_exec {
