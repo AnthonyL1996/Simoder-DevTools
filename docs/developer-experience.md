@@ -3,66 +3,64 @@
 ## Ownership
 
 Simoder owns the integrated game runtime. OpenSCP owns mod editing, package
-conversion and package inspection. This repository retains the existing
-composition of the separately pinned Simoder-DevTools-Authoring and
-Simoder-DevTools-MCP packages.
-SDK declarations and example mods are separate pinned repositories.
+conversion and package inspection. This repository owns the host-only offline
+Rust developer CLIs: `simoder-workspace` (pinned workspace verification and
+assembly) and `simoder-base-packager` / `simoder-base-reader` (deterministic
+`Simoder-Base` USTAR candidates and independent verification). The authoring
+compiler and IDE support belong to `Simoder-DevTools-Authoring`, the native MCP
+DevTool mod to `Simoder-DevTools-MCP`, SDK declarations to `Simoder-SDK`, and
+example mods to `Simoder-Mod-Examples`.
 
-The obsolete developer CLI, standalone inspectors/probes and migration/import
-adapters have been removed. No alpha/prototype backwards-compatibility promise
-is made; the commitment begins at the real Beta release. Runtime parser behavior
-is unchanged by this cleanup. Removed probe capabilities are not assumed to have
-complete equivalents in the current MCP implementation.
+The obsolete developer CLI, standalone inspectors/probes, migration/import
+adapters and the earlier CMake composition were retired. No command here builds
+or installs `simoder-build.exe`, `sc13-ai-devtools`, a `developer-services`
+install component, or `Register-Simoder-MCP.ps1`. No alpha/prototype
+backwards-compatibility promise is made; the commitment begins at the real Beta
+release.
 
-## Build a source mod
-
-Build `simoder-build.exe` in the Authoring repository or through its explicit
-pinned dependency in this root CMake project, then use a source project
-whose parent directory also contains its `cache` directory:
+## Build and verify
 
 ```powershell
-C:/Tools/Simoder-DevTools/simoder-build.exe C:/work/mods/MyMod C:/work/mods/cache
-C:/Tools/Simoder-DevTools/simoder-build.exe --check C:/work/mods/MyScriptMod
+cargo build --release --workspace
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test --workspace --offline
 ```
 
-The compiler publishes immutable content-addressed generations and cancels
-publication when source changes during compilation. `--check` supports only
-script-only mods, executes lifecycle callbacks outside the game and does not
-activate native game resources. Success does not establish gameplay correctness.
+The workspace is pinned by `workspace-lock.toml`. `simoder-workspace` verifies
+the sibling checkouts against that lock and assembles a reproducible staging
+layout:
 
-The existing TypeScript authoring path uses TypeScriptToLua and externally
-available Node.js. It is the current implementation, not the planned Beta JS
-runtime. Resource builds require the existing external converter executable;
-removal of the obsolete package CLI does not provide or replace that dependency.
-No dependency is installed by the commands above.
+```powershell
+cargo run --release --bin simoder-workspace -- verify --lock workspace-lock.toml --sources ..
+cargo run --release --bin simoder-workspace -- assemble --lock workspace-lock.toml --sources .. --output C:\stage\simoder-workspace
+```
 
-## Editor support
+`simoder-base-packager` emits `base.tar` and `base.provenance.json` from
+`Simoder-Base`'s `package-files.json`; `simoder-base-reader` re-verifies the
+archive against independently selected native pins:
 
-The Authoring repository owns `devtools/vscode/README.md` and the declarative
-TOML snippets. Configure Luau LSP using its `devtools/luau/README.md` and pinned
-SDK definitions. Installed paths remain `VSCode/` and `Luau/` in this assembly.
-Executable validation, on-save diagnostics and alias-completion integration
-were retired with their CLI. No IDE build/debugger feature is introduced here.
+```powershell
+cargo run --release --bin simoder-base-packager -- --source C:\work\Simoder-Base --output C:\stage\base-candidate
+cargo run --release --bin simoder-base-reader -- C:\stage\base-candidate\base.tar C:\stage\reader-receipt --source C:\work\Simoder-Base
+```
+
+Neither CLI downloads, installs, updates Core selection, grants permissions or
+writes into a live game installation. Source membership and notice status come
+only from the explicit selector.
 
 ## MCP and diagnostics
 
-See [current MCP tools and controls](https://github.com/SimCity13-Modders/Simoder-MCP). Runtime evidence
-retains freshness, process identity and bounded-read checks. Current standalone
-MCP/DevBridge applications remain pending migration to a native DevTool mod.
-Do not infer a replacement diagnostic capability from removal of an old probe.
-
-REA remains an optional separately prepared reverse-engineering integration:
-see [its separate source package](https://github.com/SimCity13-Modders).
-The explicit clean pin is optional through `SIMODER_BUILD_REA`; installed
-`Reverse/` files are host helpers, not a native Diagnostics mod. No REA process,
-dependency fetch or client registration is started by composition. Raw experiments and audits
-belong in ignored `.analysis/`.
+The optional MCP DevTool mod is built and packaged in `Simoder-DevTools-MCP`.
+These CLIs start no MCP server, broker, DevBridge or DevBridge client. Current
+MCP tools, session behavior and diagnostic coverage are documented in that
+repository; do not infer a replacement capability from the removal of an older
+probe.
 
 ## Verification boundary
 
-Use fresh CMake build and install directories after retirement; old installed
-files are not uninstalled by CMake. Remaining authoring/DLL-host tests exercise
-existing generation behavior. Current MCP and DevBridge tests validate their
-own existing contracts. Compiler success, SDK/editor declarations and synthetic
-protocol tests do not prove game-resource selection or visible simulation effects.
-The runtime and its deployment procedures are maintained in the Simoder repository.
+Offline cargo tests cover archive and manifest rules, lock verification and
+assembly behavior. They do not prove game-resource selection, installation or
+visible simulation effects. Compiler success, SDK declarations and synthetic
+protocol tests are not gameplay acceptance. The runtime and its deployment
+procedures are maintained in the Simoder repository. Raw experiments and audits
+belong in ignored `.analysis/`.
