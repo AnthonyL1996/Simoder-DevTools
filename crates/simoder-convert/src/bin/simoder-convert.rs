@@ -109,6 +109,16 @@ fn run_inspect(args: &[String]) -> ExitCode {
         if let Some(reason) = &m.refused {
             println!("      refused: {reason:?}");
         }
+        let differing = m
+            .resources
+            .iter()
+            .filter(|r| r.shadowed_copies_differ)
+            .count();
+        if differing > 0 {
+            println!(
+                "      review: {differing} TGI(s) have later, differing copies the game never loads"
+            );
+        }
     }
     println!(
         "conflicts: {} TGIs touched by more than one mod",

@@ -30,20 +30,36 @@ reference, after RefPack decompression.
 | `identical` | Byte-identical to vanilla. | Dropped. |
 | `equivalent` | PROP with the same typed values in a different order or encoding. | Dropped. |
 | `blank` | The stored payload is entirely zero bytes and either fails to decode or is longer than 4 bytes (seen in a real mod whose tool wrote index entries but no data). Exactly 4 zero bytes is a valid empty property list and is compared normally. | Dropped, so the vanilla resource stays in effect. |
-| refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), the same TGI twice in one package with different bytes, or an unreadable resource or package. | Not exported. |
+| refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), or an unreadable resource or package. | Not exported. |
 
 Unchanged game data is never re-exported, which is why `identical` and `equivalent` resources are
 dropped rather than copied.
 
-When one package holds the same TGI more than once with identical bytes, the copies collapse
-into one entry, recorded as `identical_duplicates`. Differing copies are refused, because which
-one the game uses is not verified.
+## Duplicate TGIs inside one package
 
-Differing copies stay refused on purpose. Which index entry retail SimCity uses for a duplicated
-TGI inside one package is not documented, and existing tools disagree (`dbpf` returns the first
-match; OpenSC5's lookup keeps the last). In real mods the later copy is usually the newer edit, but
-not always, and some packages reuse one TGI for genuinely different models, which no single-copy
-rule can preserve. Picking a copy is deferred until the retail behavior is confirmed in game.
+When one package lists the same TGI more than once, retail SimCity uses the **first index
+entry**. The converter does the same: it classifies only that entry and records the others as
+`shadowed_copies`. When a shadowed copy has different bytes, `shadowed_copies_differ` is set.
+The output is still correct, since it matches what the game loads, but such packages deserve a
+manual look: some reuse one TGI for genuinely different models, and the shadowed ones never
+appear in game, with or without conversion.
+
+The rule was checked in game on 2026-12-12 (retail `SimCity.exe` 10.3.6.0, SHA-256
+`4e5f136a…6d35`), not taken from documentation. A test package in `SimCityData` held two copies
+of the full-screen region-preview PNGs (`0x2F7D0004:0x00000000:*`), one red and one blue, in four
+layouts:
+
+| First index entry | Payload stored first | Larger payload | Shown in game |
+|---|---|---|---|
+| A | A | A | A |
+| A | **B** | A | A |
+| A | A | **B** | A |
+| B | B | B | B |
+
+Neither payload position nor size changes the result: index order decides. This matches
+`dbpf`'s first-match lookup. OpenSC5's lookup, which keeps the last match, does not match retail.
+
+## Conversion targets
 
 Each mod gets one overall target:
 

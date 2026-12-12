@@ -62,9 +62,14 @@ pub struct ResourceReport {
     /// Vanilla package used as the reference, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vanilla_package: Option<String>,
-    /// Extra byte-identical copies of this TGI in the same package, collapsed into this entry.
+    /// Later index entries with this TGI in the same package. Retail SimCity uses the first
+    /// index entry, so these copies are ignored here as the game ignores them.
     #[serde(skip_serializing_if = "is_zero")]
-    pub identical_duplicates: usize,
+    pub shadowed_copies: usize,
+    /// Set when a shadowed copy differs from the first entry. Worth a manual look: some
+    /// packages reuse one TGI for distinct content, and the game only ever loads the first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shadowed_copies_differ: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -191,98 +196,20 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
 
     let mut resources = Vec::with_capacity(reads.len());
     for (index, (id, read)) in reads.iter().enumerate() {
-        let id = *id;
-        let tgi = id.to_string();
-        let entry = &package.entries()[index];
-        if is_blank(&package, entry, read.is_err()) {
-            resources.push(ResourceReport {
-                tgi,
-                size: entry.decompressed_size as usize,
-                sha256: String::new(),
-                class: Some(ResourceClass::Blank {
-                    stored_len: entry.stored_len(),
-                    declared_len: entry.decompressed_size,
-                }),
-                refused: None,
-                vanilla_copies: 0,
-                vanilla_copies_differ: false,
-                vanilla_package: None,
-                identical_duplicates: 0,
-            });
+        // Retail SimCity uses the first index entry for a TGI (verified in game, see
+        // docs/package-conversion.md); later copies are shadowed and only counted.
+        let copies = &copies_of[id];
+        if copies[0] != index {
             continue;
         }
-        let bytes = match read {
-            Ok(b) => b,
-            Err(e) => {
-                resources.push(refused(
-                    tgi,
-                    0,
-                    String::new(),
-                    RefusalReason::UnreadableResource {
-                        detail: e.to_string(),
-                    },
-                ));
-                continue;
-            }
-        };
-        let sha256 = hex::encode(Sha256::digest(bytes));
-        if id.type_id == PROP_TYPE_ID && id.group == PACKAGE_INFO_GROUP_ID {
-            resources.push(refused(
-                tgi,
-                bytes.len(),
-                sha256,
-                RefusalReason::PackageInfoHeader,
-            ));
-            continue;
-        }
-        // Byte-identical duplicates collapse into the first copy; differing ones are ambiguous.
-        let copies = &copies_of[&id];
-        let mut identical_duplicates = 0;
-        if copies.len() > 1 {
-            let all_same = copies
-                .iter()
-                .all(|&i| reads[i].1.as_ref().is_ok_and(|other| other == bytes));
-            if !all_same {
-                resources.push(refused(
-                    tgi,
-                    bytes.len(),
-                    sha256,
-                    RefusalReason::DuplicateTgi,
-                ));
-                continue;
-            }
-            if copies[0] != index {
-                continue;
-            }
-            identical_duplicates = copies.len() - 1;
-        }
-        let vanilla_copies = match vanilla.read_all(id) {
-            Ok(c) => c,
-            Err(e) => {
-                resources.push(refused(
-                    tgi,
-                    bytes.len(),
-                    sha256,
-                    RefusalReason::UnreadableResource {
-                        detail: format!("vanilla copy: {e}"),
-                    },
-                ));
-                continue;
-            }
-        };
-        let reference = vanilla_copies.first();
-        let class = classify_resource(id.type_id, bytes, reference.map(|(_, b)| b.as_slice()));
-        resources.push(ResourceReport {
-            tgi,
-            size: bytes.len(),
-            sha256,
-            class: Some(class),
-            refused: None,
-            vanilla_copies: vanilla_copies.len(),
-            vanilla_copies_differ: vanilla_copies.windows(2).any(|w| w[0].1 != w[1].1),
-            vanilla_package: reference.map(|(name, _)| (*name).to_owned()),
-            identical_duplicates,
+        let shadowed = &copies[1..];
+        let mut report = resource_report(&package, vanilla, index, *id, read);
+        report.shadowed_copies = shadowed.len();
+        report.shadowed_copies_differ = shadowed.iter().any(|&i| match (&reads[i].1, read) {
+            (Ok(other), Ok(first)) => other != first,
+            _ => true,
         });
+        resources.push(report);
     }
 
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -314,17 +241,104 @@ fn is_blank(package: &Package, entry: &dbpf::IndexEntry, undecodable: bool) -> b
     })
 }
 
+impl ResourceReport {
+    /// @summary An empty report for one TGI, filled in by the caller.
+    /// @param tgi The resource key as text.
+    /// @return A report with no class, no refusal and zero counts.
+    fn new(tgi: String) -> Self {
+        Self {
+            tgi,
+            size: 0,
+            sha256: String::new(),
+            class: None,
+            refused: None,
+            vanilla_copies: 0,
+            vanilla_copies_differ: false,
+            vanilla_package: None,
+            shadowed_copies: 0,
+            shadowed_copies_differ: false,
+        }
+    }
+}
+
 fn refused(tgi: String, size: usize, sha256: String, reason: RefusalReason) -> ResourceReport {
     ResourceReport {
-        tgi,
         size,
         sha256,
-        class: None,
         refused: Some(reason),
-        vanilla_copies: 0,
-        vanilla_copies_differ: false,
-        vanilla_package: None,
-        identical_duplicates: 0,
+        ..ResourceReport::new(tgi)
+    }
+}
+
+/// @summary Classifies the first index entry of one TGI in a mod package.
+/// @param package Open mod package.
+/// @param vanilla Vanilla reference index.
+/// @param index Position of the entry in the package index.
+/// @param id The entry's TGI.
+/// @param read The entry's decoded payload, or the read error.
+/// @return The resource report; shadowed-copy fields are left at their defaults.
+fn resource_report(
+    package: &Package,
+    vanilla: &VanillaIndex,
+    index: usize,
+    id: ResourceId,
+    read: &Result<Vec<u8>, dbpf::Error>,
+) -> ResourceReport {
+    let tgi = id.to_string();
+    let entry = &package.entries()[index];
+    if is_blank(package, entry, read.is_err()) {
+        return ResourceReport {
+            size: entry.decompressed_size as usize,
+            class: Some(ResourceClass::Blank {
+                stored_len: entry.stored_len(),
+                declared_len: entry.decompressed_size,
+            }),
+            ..ResourceReport::new(tgi)
+        };
+    }
+    let bytes = match read {
+        Ok(b) => b,
+        Err(e) => {
+            return refused(
+                tgi,
+                0,
+                String::new(),
+                RefusalReason::UnreadableResource {
+                    detail: e.to_string(),
+                },
+            );
+        }
+    };
+    let sha256 = hex::encode(Sha256::digest(bytes));
+    if id.type_id == PROP_TYPE_ID && id.group == PACKAGE_INFO_GROUP_ID {
+        return refused(tgi, bytes.len(), sha256, RefusalReason::PackageInfoHeader);
+    }
+    let vanilla_copies = match vanilla.read_all(id) {
+        Ok(c) => c,
+        Err(e) => {
+            return refused(
+                tgi,
+                bytes.len(),
+                sha256,
+                RefusalReason::UnreadableResource {
+                    detail: format!("vanilla copy: {e}"),
+                },
+            );
+        }
+    };
+    let reference = vanilla_copies.first();
+    ResourceReport {
+        size: bytes.len(),
+        sha256,
+        class: Some(classify_resource(
+            id.type_id,
+            bytes,
+            reference.map(|(_, b)| b.as_slice()),
+        )),
+        vanilla_copies: vanilla_copies.len(),
+        vanilla_copies_differ: vanilla_copies.windows(2).any(|w| w[0].1 != w[1].1),
+        vanilla_package: reference.map(|(name, _)| (*name).to_owned()),
+        ..ResourceReport::new(tgi)
     }
 }
 

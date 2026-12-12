@@ -50,9 +50,6 @@ pub enum RefusalReason {
     },
     /// The mod carries the package-info header TGI, which Simoder refuses to register.
     PackageInfoHeader,
-    /// The same TGI appears more than once in one mod package with different bytes, so its
-    /// effective content is ambiguous. Byte-identical copies are collapsed instead.
-    DuplicateTgi,
 }
 
 /// One `.package` file selected as an inspection input.

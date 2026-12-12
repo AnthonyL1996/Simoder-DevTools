@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use dbpf::{OverlayEntry, ResourceId, write_uncompressed_overlay};
 use sc_properties::{Kind, PropType, Property, PropertyEncoding, PropertyFile, Value};
+use sha2::{Digest, Sha256};
 use simoder_convert::{
     ConversionTarget, InspectReport, PACKAGE_INFO_GROUP_ID, PROP_TYPE_ID, PropertyChange,
     RefusalReason, ResourceClass, VanillaIndex, collect_packages, inspect, keep_newest_versions,
@@ -414,53 +415,87 @@ fn differing_vanilla_copies_are_flagged() {
 /// Write a package whose two index records share one TGI, holding `first` and `second`.
 ///
 /// The writer rejects duplicates, so this writes two distinct TGIs and rewrites the second
-/// index record's instance to match the first.
-fn write_duplicate_package(dir: &Path, name: &str, first: Vec<u8>, second: Vec<u8>) {
+/// index record's instance to match the first. With `first_payload_last`, the records' location
+/// fields are swapped so the first index entry points at the payload stored later in the file.
+fn write_duplicate_package(
+    dir: &Path,
+    name: &str,
+    first: Vec<u8>,
+    second: Vec<u8>,
+    first_payload_last: bool,
+) {
+    let (a, b) = if first_payload_last {
+        (second, first)
+    } else {
+        (first, second)
+    };
     let path = write_package(
         dir,
         name,
-        vec![
-            (id(RW4, 0x1111_1111), first),
-            (id(RW4, 0x2222_2222), second),
-        ],
+        vec![(id(RW4, 0x1111_1111), a), (id(RW4, 0x2222_2222), b)],
     );
     let mut bytes = fs::read(&path).unwrap();
-    let mut record = Vec::new();
-    for word in [RW4, GROUP, 0x2222_2222] {
-        record.extend_from_slice(&word.to_le_bytes());
+    let record_at = |bytes: &[u8], instance: u32| {
+        let mut key = Vec::new();
+        for word in [RW4, GROUP, instance] {
+            key.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes
+            .windows(key.len())
+            .position(|w| w == key.as_slice())
+            .expect("index record")
+    };
+    let r0 = record_at(&bytes, 0x1111_1111);
+    let r1 = record_at(&bytes, 0x2222_2222);
+    bytes[r1 + 8..r1 + 12].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+    if first_payload_last {
+        // Offset, stored size and decompressed size follow the 12-byte key.
+        for k in 12..24 {
+            bytes.swap(r0 + k, r1 + k);
+        }
     }
-    let at = bytes
-        .windows(record.len())
-        .position(|w| w == record.as_slice())
-        .expect("second index record");
-    bytes[at + 8..at + 12].copy_from_slice(&0x1111_1111u32.to_le_bytes());
     fs::write(&path, bytes).unwrap();
 }
 
-#[test]
-fn differing_duplicate_tgis_are_refused() {
-    let fx = fixture();
-    write_duplicate_package(&fx.mods, "dup.package", vec![1], vec![2]);
-    let report = run(&fx);
-    let dup = &report.mods[0];
-    assert_eq!(dup.target, ConversionTarget::Refused);
-    assert_eq!(dup.resources.len(), 2);
-    assert!(
-        dup.resources
-            .iter()
-            .all(|r| r.refused == Some(RefusalReason::DuplicateTgi))
-    );
+fn sha_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 #[test]
-fn identical_duplicate_tgis_collapse_into_one() {
+fn first_index_entry_of_a_duplicate_tgi_wins() {
+    for first_payload_last in [false, true] {
+        let fx = fixture();
+        write_duplicate_package(
+            &fx.mods,
+            "dup.package",
+            vec![1],
+            vec![2],
+            first_payload_last,
+        );
+        let report = run(&fx);
+        let dup = &report.mods[0];
+        assert_eq!(dup.target, ConversionTarget::RawResources);
+        assert_eq!(dup.resources.len(), 1);
+        let kept = &dup.resources[0];
+        assert_eq!(
+            kept.sha256,
+            sha_hex(&[1]),
+            "payload last: {first_payload_last}"
+        );
+        assert_eq!(kept.shadowed_copies, 1);
+        assert!(kept.shadowed_copies_differ);
+    }
+}
+
+#[test]
+fn identical_duplicate_tgis_are_not_flagged() {
     let fx = fixture();
-    write_duplicate_package(&fx.mods, "dup.package", vec![7], vec![7]);
+    write_duplicate_package(&fx.mods, "dup.package", vec![7], vec![7], false);
     let report = run(&fx);
     let dup = &report.mods[0];
-    assert_eq!(dup.target, ConversionTarget::RawResources);
     assert_eq!(dup.resources.len(), 1);
-    assert_eq!(dup.resources[0].identical_duplicates, 1);
+    assert_eq!(dup.resources[0].shadowed_copies, 1);
+    assert!(!dup.resources[0].shadowed_copies_differ);
     assert_eq!(dup.resources[0].class, Some(ResourceClass::New));
 }
 
