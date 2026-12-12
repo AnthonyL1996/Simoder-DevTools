@@ -26,7 +26,9 @@ pub mod source;
 
 pub use classify::{PropertyChange, ResourceClass, classify_resource};
 pub use inspect::{Conflict, ConversionTarget, InspectReport, ModReport, ResourceReport, inspect};
-pub use source::{PackageSource, RefusalReason, SourceError, VanillaIndex, collect_packages};
+pub use source::{
+    PackageSource, RefusalReason, SourceError, VanillaIndex, collect_packages, keep_newest_versions,
+};
 
 /// DBPF type ID of binary property lists (`PROP`).
 pub const PROP_TYPE_ID: u32 = 0x00B1_B104;

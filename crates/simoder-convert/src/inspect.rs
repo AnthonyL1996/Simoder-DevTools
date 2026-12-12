@@ -1,6 +1,6 @@
 //! Whole-collection inspection: per-mod classification and cross-mod conflicts.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use dbpf::{Package, ResourceId};
 use serde::Serialize;
@@ -62,6 +62,13 @@ pub struct ResourceReport {
     /// Vanilla package used as the reference, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vanilla_package: Option<String>,
+    /// Extra byte-identical copies of this TGI in the same package, collapsed into this entry.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub identical_duplicates: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// One mod package.
@@ -171,19 +178,22 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
         }
     };
 
-    let mut seen: HashSet<ResourceId> = HashSet::new();
-    let duplicated: HashSet<ResourceId> = package
+    // Read every entry first so duplicate TGIs can be compared by content.
+    let reads: Vec<(ResourceId, Result<Vec<u8>, dbpf::Error>)> = package
         .entries()
         .iter()
-        .filter(|e| !seen.insert(e.id))
-        .map(|e| e.id)
+        .map(|entry| (entry.id, package.read(entry)))
         .collect();
+    let mut copies_of: HashMap<ResourceId, Vec<usize>> = HashMap::new();
+    for (index, (id, _)) in reads.iter().enumerate() {
+        copies_of.entry(*id).or_default().push(index);
+    }
 
-    let mut resources = Vec::with_capacity(package.entries().len());
-    for entry in package.entries() {
-        let id = entry.id;
+    let mut resources = Vec::with_capacity(reads.len());
+    for (index, (id, read)) in reads.iter().enumerate() {
+        let id = *id;
         let tgi = id.to_string();
-        let bytes = match package.read(entry) {
+        let bytes = match read {
             Ok(b) => b,
             Err(e) => {
                 resources.push(refused(
@@ -197,7 +207,7 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
                 continue;
             }
         };
-        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let sha256 = hex::encode(Sha256::digest(bytes));
         if id.type_id == PROP_TYPE_ID && id.group == PACKAGE_INFO_GROUP_ID {
             resources.push(refused(
                 tgi,
@@ -207,16 +217,28 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
             ));
             continue;
         }
-        if duplicated.contains(&id) {
-            resources.push(refused(
-                tgi,
-                bytes.len(),
-                sha256,
-                RefusalReason::DuplicateTgi,
-            ));
-            continue;
+        // Byte-identical duplicates collapse into the first copy; differing ones are ambiguous.
+        let copies = &copies_of[&id];
+        let mut identical_duplicates = 0;
+        if copies.len() > 1 {
+            let all_same = copies
+                .iter()
+                .all(|&i| reads[i].1.as_ref().is_ok_and(|other| other == bytes));
+            if !all_same {
+                resources.push(refused(
+                    tgi,
+                    bytes.len(),
+                    sha256,
+                    RefusalReason::DuplicateTgi,
+                ));
+                continue;
+            }
+            if copies[0] != index {
+                continue;
+            }
+            identical_duplicates = copies.len() - 1;
         }
-        let copies = match vanilla.read_all(id) {
+        let vanilla_copies = match vanilla.read_all(id) {
             Ok(c) => c,
             Err(e) => {
                 resources.push(refused(
@@ -230,17 +252,18 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
                 continue;
             }
         };
-        let reference = copies.first();
-        let class = classify_resource(id.type_id, &bytes, reference.map(|(_, b)| b.as_slice()));
+        let reference = vanilla_copies.first();
+        let class = classify_resource(id.type_id, bytes, reference.map(|(_, b)| b.as_slice()));
         resources.push(ResourceReport {
             tgi,
             size: bytes.len(),
             sha256,
             class: Some(class),
             refused: None,
-            vanilla_copies: copies.len(),
-            vanilla_copies_differ: copies.windows(2).any(|w| w[0].1 != w[1].1),
+            vanilla_copies: vanilla_copies.len(),
+            vanilla_copies_differ: vanilla_copies.windows(2).any(|w| w[0].1 != w[1].1),
             vanilla_package: reference.map(|(name, _)| (*name).to_owned()),
+            identical_duplicates,
         });
     }
 
@@ -273,6 +296,7 @@ fn refused(tgi: String, size: usize, sha256: String, reason: RefusalReason) -> R
         vanilla_copies: 0,
         vanilla_copies_differ: false,
         vanilla_package: None,
+        identical_duplicates: 0,
     }
 }
 

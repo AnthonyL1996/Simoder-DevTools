@@ -9,7 +9,7 @@ use dbpf::{OverlayEntry, ResourceId, write_uncompressed_overlay};
 use sc_properties::{Kind, PropType, Property, PropertyEncoding, PropertyFile, Value};
 use simoder_convert::{
     ConversionTarget, InspectReport, PACKAGE_INFO_GROUP_ID, PROP_TYPE_ID, PropertyChange,
-    RefusalReason, ResourceClass, VanillaIndex, collect_packages, inspect,
+    RefusalReason, ResourceClass, VanillaIndex, collect_packages, inspect, keep_newest_versions,
 };
 
 const RW4: u32 = 0x2F4E_681B;
@@ -411,17 +411,17 @@ fn differing_vanilla_copies_are_flagged() {
     );
 }
 
-#[test]
-fn duplicate_tgi_in_one_package_is_refused() {
-    let fx = fixture();
-    // The writer rejects duplicates, so write two distinct TGIs and rewrite the second
-    // index record's instance to match the first.
+/// Write a package whose two index records share one TGI, holding `first` and `second`.
+///
+/// The writer rejects duplicates, so this writes two distinct TGIs and rewrites the second
+/// index record's instance to match the first.
+fn write_duplicate_package(dir: &Path, name: &str, first: Vec<u8>, second: Vec<u8>) {
     let path = write_package(
-        &fx.mods,
-        "dup.package",
+        dir,
+        name,
         vec![
-            (id(RW4, 0x1111_1111), vec![1]),
-            (id(RW4, 0x2222_2222), vec![2]),
+            (id(RW4, 0x1111_1111), first),
+            (id(RW4, 0x2222_2222), second),
         ],
     );
     let mut bytes = fs::read(&path).unwrap();
@@ -435,7 +435,12 @@ fn duplicate_tgi_in_one_package_is_refused() {
         .expect("second index record");
     bytes[at + 8..at + 12].copy_from_slice(&0x1111_1111u32.to_le_bytes());
     fs::write(&path, bytes).unwrap();
+}
 
+#[test]
+fn differing_duplicate_tgis_are_refused() {
+    let fx = fixture();
+    write_duplicate_package(&fx.mods, "dup.package", vec![1], vec![2]);
     let report = run(&fx);
     let dup = &report.mods[0];
     assert_eq!(dup.target, ConversionTarget::Refused);
@@ -445,4 +450,55 @@ fn duplicate_tgi_in_one_package_is_refused() {
             .iter()
             .all(|r| r.refused == Some(RefusalReason::DuplicateTgi))
     );
+}
+
+#[test]
+fn identical_duplicate_tgis_collapse_into_one() {
+    let fx = fixture();
+    write_duplicate_package(&fx.mods, "dup.package", vec![7], vec![7]);
+    let report = run(&fx);
+    let dup = &report.mods[0];
+    assert_eq!(dup.target, ConversionTarget::RawResources);
+    assert_eq!(dup.resources.len(), 1);
+    assert_eq!(dup.resources[0].identical_duplicates, 1);
+    assert_eq!(dup.resources[0].class, Some(ResourceClass::New));
+}
+
+#[test]
+fn only_the_newest_vanilla_version_is_the_reference() {
+    let fx = fixture();
+    write_package(
+        &fx.vanilla,
+        "Family-Scripts_100.package",
+        vec![(id(RW4, 0x77), vec![1])],
+    );
+    write_package(
+        &fx.vanilla,
+        "Family-Scripts_200.package",
+        vec![(id(RW4, 0x77), vec![2])],
+    );
+    write_package(
+        &fx.vanilla,
+        "Family-Scripts_beta.package",
+        vec![(id(RW4, 0x78), vec![3])],
+    );
+    write_package(&fx.mods, "copy.package", vec![(id(RW4, 0x77), vec![2])]);
+
+    let (kept, superseded) =
+        keep_newest_versions(collect_packages(std::slice::from_ref(&fx.vanilla)).unwrap());
+    let superseded: Vec<&str> = superseded.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(superseded, ["Family-Scripts_100.package"]);
+    assert!(
+        kept.iter().any(|s| s.name == "Family-Scripts_beta.package"),
+        "non-numeric suffix kept"
+    );
+
+    let vanilla = VanillaIndex::open(kept).unwrap();
+    let mods = collect_packages(std::slice::from_ref(&fx.mods)).unwrap();
+    let report = inspect(&vanilla, &mods);
+    assert_eq!(
+        report.mods[0].resources[0].class,
+        Some(ResourceClass::Identical)
+    );
+    assert_eq!(report.mods[0].resources[0].vanilla_copies, 1);
 }

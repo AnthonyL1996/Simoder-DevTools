@@ -50,7 +50,8 @@ pub enum RefusalReason {
     },
     /// The mod carries the package-info header TGI, which Simoder refuses to register.
     PackageInfoHeader,
-    /// The same TGI appears more than once in one mod package, so its effective bytes are ambiguous.
+    /// The same TGI appears more than once in one mod package with different bytes, so its
+    /// effective content is ambiguous. Byte-identical copies are collapsed instead.
     DuplicateTgi,
 }
 
@@ -112,6 +113,47 @@ fn push_if_package(out: &mut Vec<PackageSource>, path: &Path) {
         path: path.to_path_buf(),
         name,
     });
+}
+
+/// Split vanilla packages into the newest version of each versioned family and the rest.
+///
+/// A retail install keeps older content versions of its script packages side by side, named
+/// `<Family>_<version>.package` (for example `SimCity-Scripts_287520926.package`). Only the
+/// highest version of each family, per directory, is the current game data, so older ones would
+/// make a wrong reference. Packages without a numeric `_<version>` suffix are always kept.
+///
+/// Returns `(kept, superseded)`, each in the input order.
+pub fn keep_newest_versions(
+    sources: Vec<PackageSource>,
+) -> (Vec<PackageSource>, Vec<PackageSource>) {
+    let mut newest: HashMap<(PathBuf, String), u64> = HashMap::new();
+    for source in &sources {
+        if let Some((family, version)) = versioned_family(source) {
+            let best = newest.entry(family).or_insert(version);
+            *best = (*best).max(version);
+        }
+    }
+    sources
+        .into_iter()
+        .partition(|source| match versioned_family(source) {
+            Some((family, version)) => newest[&family] == version,
+            None => true,
+        })
+}
+
+/// `((directory, lowercase family), version)` for `<Family>_<digits>.package` names.
+fn versioned_family(source: &PackageSource) -> Option<((PathBuf, String), u64)> {
+    let stem = Path::new(&source.name).file_stem()?.to_str()?;
+    let (family, version) = stem.rsplit_once('_')?;
+    if family.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let dir = source
+        .path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    Some(((dir, family.to_lowercase()), version.parse().ok()?))
 }
 
 /// Every TGI of the vanilla reference, with the packages that hold it.

@@ -7,6 +7,7 @@ reports what each would become. It writes nothing except an optional JSON report
 ```powershell
 cargo run --release --bin simoder-convert -- inspect `
   --vanilla "<SimCity>\SimCityData" `
+  --vanilla "<SimCity>\SimCityUserData\EcoGame" `
   --mods C:\mods\legacy `
   --json C:\mods\inspect.json
 ```
@@ -28,10 +29,14 @@ reference, after RefPack decompression.
 | `new` | TGI absent from the vanilla reference. | Schema 3 `add`. |
 | `identical` | Byte-identical to vanilla. | Dropped. |
 | `equivalent` | PROP with the same typed values in a different order or encoding. | Dropped. |
-| refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), duplicate TGI in one package, or an unreadable resource or package. | Not exported. |
+| refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), the same TGI twice in one package with different bytes, or an unreadable resource or package. | Not exported. |
 
 Unchanged game data is never re-exported, which is why `identical` and `equivalent` resources are
 dropped rather than copied.
+
+When one package holds the same TGI more than once with identical bytes, the copies collapse
+into one entry, recorded as `identical_duplicates`. Differing copies are refused, because which
+one the game uses is not verified.
 
 Each mod gets one overall target:
 
@@ -54,8 +59,14 @@ under `conflicts` with the mods in that order and whether their bytes agree.
 Which copy the game keeps when packages collide is **not verified yet**. The report records the
 order without claiming a winner.
 
-When several vanilla packages carry the same TGI, the first in vanilla file-name order is the
-reference. `vanilla_copies` and `vanilla_copies_differ` show when that choice matters.
+A retail install keeps older content versions of its script packages side by side
+(`SimCityUserData\EcoGame\SimCity-Scripts_<version>.package` and similar). For vanilla packages
+named `<Family>_<version>.package`, only the highest version of each family per directory is
+used; the CLI prints how many older ones it skipped. This assumes the highest version is the one
+the game loads.
+
+When several remaining vanilla packages carry the same TGI, the first in vanilla file-name order
+is the reference. `vanilla_copies` and `vanilla_copies_differ` show when that choice matters.
 
 ## Report contents
 
