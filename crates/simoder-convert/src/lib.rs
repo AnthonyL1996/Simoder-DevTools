@@ -13,6 +13,7 @@
 //! | `Replaced` | Non-PROP (or unparseable PROP) resource that differs from vanilla | Schema 3 `replace` |
 //! | `New` | TGI absent from the vanilla reference | Schema 3 `add` |
 //! | `Identical` / `Equivalent` | Same bytes, or same properties in another encoding | Dropped: never re-export unchanged game data |
+//! | `Blank` | Stored payload is all zero bytes | Dropped: nothing to convert, vanilla stays in effect |
 //! | `Refused` | Cannot be represented safely (see [`RefusalReason`]) | Not exported |
 //!
 //! It also reports TGIs that more than one mod touches, in legacy alphabetical load order.

@@ -502,3 +502,32 @@ fn only_the_newest_vanilla_version_is_the_reference() {
     );
     assert_eq!(report.mods[0].resources[0].vanilla_copies, 1);
 }
+
+#[test]
+fn all_zero_payloads_are_blank_and_dropped() {
+    let fx = fixture();
+    write_package(
+        &fx.mods,
+        "blank.package",
+        vec![(id(PROP_TYPE_ID, 1), vec![0; 16]), (id(RW4, 0x99), vec![5])],
+    );
+    let report = run(&fx);
+    let m = &report.mods[0];
+    assert_eq!(
+        m.target,
+        ConversionTarget::RawResources,
+        "the rest of the mod still converts"
+    );
+    let blank = m
+        .resources
+        .iter()
+        .find(|r| r.tgi == id(PROP_TYPE_ID, 1).to_string())
+        .unwrap();
+    assert_eq!(
+        blank.class,
+        Some(ResourceClass::Blank {
+            stored_len: 16,
+            declared_len: 16
+        })
+    );
+}

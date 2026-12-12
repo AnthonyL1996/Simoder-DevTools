@@ -81,12 +81,23 @@ pub enum ResourceClass {
     },
     /// TGI absent from the vanilla reference: Schema 3 `add`.
     New,
+    /// The stored payload is entirely zero bytes: there is no content to convert. Dropped, so the
+    /// vanilla resource (if any) stays in effect.
+    Blank {
+        /// Stored (possibly compressed) length from the index.
+        stored_len: u64,
+        /// Decompressed length the index declares.
+        declared_len: u32,
+    },
 }
 
 impl ResourceClass {
     /// Whether the resource is dropped because it carries no change.
     pub fn is_dropped(&self) -> bool {
-        matches!(self, Self::Identical | Self::Equivalent)
+        matches!(
+            self,
+            Self::Identical | Self::Equivalent | Self::Blank { .. }
+        )
     }
 
     /// Short machine name, matching the serialized `class` tag.
@@ -98,6 +109,7 @@ impl ResourceClass {
             Self::PropDelta { .. } => "prop_delta",
             Self::Replaced { .. } => "replaced",
             Self::New => "new",
+            Self::Blank { .. } => "blank",
         }
     }
 }

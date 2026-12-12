@@ -193,6 +193,27 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
     for (index, (id, read)) in reads.iter().enumerate() {
         let id = *id;
         let tgi = id.to_string();
+        let entry = &package.entries()[index];
+        if package
+            .read_raw(entry)
+            .is_ok_and(|raw| !raw.is_empty() && raw.iter().all(|&b| b == 0))
+        {
+            resources.push(ResourceReport {
+                tgi,
+                size: entry.decompressed_size as usize,
+                sha256: String::new(),
+                class: Some(ResourceClass::Blank {
+                    stored_len: entry.stored_len(),
+                    declared_len: entry.decompressed_size,
+                }),
+                refused: None,
+                vanilla_copies: 0,
+                vanilla_copies_differ: false,
+                vanilla_package: None,
+                identical_duplicates: 0,
+            });
+            continue;
+        }
         let bytes = match read {
             Ok(b) => b,
             Err(e) => {

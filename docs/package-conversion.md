@@ -29,6 +29,7 @@ reference, after RefPack decompression.
 | `new` | TGI absent from the vanilla reference. | Schema 3 `add`. |
 | `identical` | Byte-identical to vanilla. | Dropped. |
 | `equivalent` | PROP with the same typed values in a different order or encoding. | Dropped. |
+| `blank` | The stored payload is entirely zero bytes (seen in a real mod whose tool wrote index entries but no data). | Dropped, so the vanilla resource stays in effect. |
 | refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), the same TGI twice in one package with different bytes, or an unreadable resource or package. | Not exported. |
 
 Unchanged game data is never re-exported, which is why `identical` and `equivalent` resources are
