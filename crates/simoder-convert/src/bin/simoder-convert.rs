@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use simoder_convert::{VanillaIndex, collect_packages, inspect, target_name};
+use simoder_convert::{VanillaIndex, collect_packages, inspect};
 
 const USAGE: &str = "\
 Usage:
@@ -90,7 +90,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
         println!(
             "{:>4}  {:<18}  {}  [{}]",
             m.load_order,
-            target_name(m.target),
+            m.target.name(),
             m.name,
             counts.join(" ")
         );

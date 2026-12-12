@@ -26,6 +26,19 @@ pub enum ConversionTarget {
     Refused,
 }
 
+impl ConversionTarget {
+    /// Short machine name, matching the serialized form.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AuthoringPatches => "authoring_patches",
+            Self::RawResources => "raw_resources",
+            Self::Split => "split",
+            Self::NoChanges => "no_changes",
+            Self::Refused => "refused",
+        }
+    }
+}
+
 /// One resource of one mod.
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceReport {
@@ -128,9 +141,7 @@ pub fn inspect(vanilla: &VanillaIndex, mods: &[PackageSource]) -> InspectReport 
 
     let mut totals = BTreeMap::new();
     for report in &reports {
-        *totals
-            .entry(target_name(report.target).to_owned())
-            .or_insert(0) += 1;
+        *totals.entry(report.target.name().to_owned()).or_insert(0) += 1;
     }
 
     InspectReport {
@@ -283,16 +294,5 @@ fn target_for(resources: &[ResourceReport]) -> ConversionTarget {
         (true, false) => ConversionTarget::AuthoringPatches,
         (false, true) => ConversionTarget::RawResources,
         (true, true) => ConversionTarget::Split,
-    }
-}
-
-/// Machine name of a [`ConversionTarget`], matching its serialized form.
-pub fn target_name(target: ConversionTarget) -> &'static str {
-    match target {
-        ConversionTarget::AuthoringPatches => "authoring_patches",
-        ConversionTarget::RawResources => "raw_resources",
-        ConversionTarget::Split => "split",
-        ConversionTarget::NoChanges => "no_changes",
-        ConversionTarget::Refused => "refused",
     }
 }

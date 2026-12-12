@@ -390,3 +390,59 @@ fn report_serializes_without_payloads() {
     assert_eq!(resource["sha256"].as_str().unwrap().len(), 64);
     assert_eq!(json["totals"]["raw_resources"], 1);
 }
+
+#[test]
+fn differing_vanilla_copies_are_flagged() {
+    let fx = fixture();
+    // A later vanilla package carrying another copy of the model.
+    write_package(
+        &fx.vanilla,
+        "Vanilla-Update.package",
+        vec![(id(RW4, 3), vec![4, 3, 2, 1])],
+    );
+    write_package(&fx.mods, "model.package", vec![(id(RW4, 3), vec![9])]);
+    let report = run(&fx);
+    let resource = &report.mods[0].resources[0];
+    assert_eq!(resource.vanilla_copies, 2);
+    assert!(resource.vanilla_copies_differ);
+    assert_eq!(
+        resource.vanilla_package.as_deref(),
+        Some("Vanilla-Scripts.package")
+    );
+}
+
+#[test]
+fn duplicate_tgi_in_one_package_is_refused() {
+    let fx = fixture();
+    // The writer rejects duplicates, so write two distinct TGIs and rewrite the second
+    // index record's instance to match the first.
+    let path = write_package(
+        &fx.mods,
+        "dup.package",
+        vec![
+            (id(RW4, 0x1111_1111), vec![1]),
+            (id(RW4, 0x2222_2222), vec![2]),
+        ],
+    );
+    let mut bytes = fs::read(&path).unwrap();
+    let mut record = Vec::new();
+    for word in [RW4, GROUP, 0x2222_2222] {
+        record.extend_from_slice(&word.to_le_bytes());
+    }
+    let at = bytes
+        .windows(record.len())
+        .position(|w| w == record.as_slice())
+        .expect("second index record");
+    bytes[at + 8..at + 12].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+    fs::write(&path, bytes).unwrap();
+
+    let report = run(&fx);
+    let dup = &report.mods[0];
+    assert_eq!(dup.target, ConversionTarget::Refused);
+    assert_eq!(dup.resources.len(), 2);
+    assert!(
+        dup.resources
+            .iter()
+            .all(|r| r.refused == Some(RefusalReason::DuplicateTgi))
+    );
+}
