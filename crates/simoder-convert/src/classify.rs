@@ -81,8 +81,9 @@ pub enum ResourceClass {
     },
     /// TGI absent from the vanilla reference: Schema 3 `add`.
     New,
-    /// The stored payload is entirely zero bytes: there is no content to convert. Dropped, so the
-    /// vanilla resource (if any) stays in effect.
+    /// The stored payload is entirely zero bytes and either undecodable or longer than an empty
+    /// property list: there is no content to convert. Dropped, so the vanilla resource (if any)
+    /// stays in effect.
     Blank {
         /// Stored (possibly compressed) length from the index.
         stored_len: u64,

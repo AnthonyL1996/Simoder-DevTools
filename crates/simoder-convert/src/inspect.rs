@@ -194,10 +194,7 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
         let id = *id;
         let tgi = id.to_string();
         let entry = &package.entries()[index];
-        if package
-            .read_raw(entry)
-            .is_ok_and(|raw| !raw.is_empty() && raw.iter().all(|&b| b == 0))
-        {
+        if is_blank(&package, entry, read.is_err()) {
             resources.push(ResourceReport {
                 tgi,
                 size: entry.decompressed_size as usize,
@@ -307,6 +304,16 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
     }
 }
 
+/// A stored payload of only zero bytes that carries no content.
+///
+/// Four zero bytes is a well-formed empty property list (entry count 0) and real game data, so
+/// an all-zero payload counts as blank only when it fails to decode or is longer than that.
+fn is_blank(package: &Package, entry: &dbpf::IndexEntry, undecodable: bool) -> bool {
+    package.read_raw(entry).is_ok_and(|raw| {
+        !raw.is_empty() && raw.iter().all(|&b| b == 0) && (undecodable || raw.len() > 4)
+    })
+}
+
 fn refused(tgi: String, size: usize, sha256: String, reason: RefusalReason) -> ResourceReport {
     ResourceReport {
         tgi,
@@ -329,7 +336,7 @@ fn target_for(resources: &[ResourceReport]) -> ConversionTarget {
     let mut raw = false;
     for class in resources.iter().filter_map(|r| r.class.as_ref()) {
         match class {
-            ResourceClass::Identical | ResourceClass::Equivalent => {}
+            c if c.is_dropped() => {}
             ResourceClass::FloatDelta { .. } => floats = true,
             _ => raw = true,
         }

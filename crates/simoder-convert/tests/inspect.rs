@@ -531,3 +531,36 @@ fn all_zero_payloads_are_blank_and_dropped() {
         })
     );
 }
+
+#[test]
+fn a_mod_with_only_blank_payloads_has_no_changes() {
+    let fx = fixture();
+    write_package(
+        &fx.mods,
+        "blank.package",
+        vec![(id(PROP_TYPE_ID, 1), vec![0; 16])],
+    );
+    let report = run(&fx);
+    assert_eq!(report.mods[0].target, ConversionTarget::NoChanges);
+}
+
+#[test]
+fn empty_property_list_is_real_data_not_blank() {
+    let fx = fixture();
+    // Four zero bytes: a well-formed PROP with zero entries, present in vanilla too.
+    write_package(
+        &fx.vanilla,
+        "Vanilla-Empty.package",
+        vec![(id(PROP_TYPE_ID, 9), vec![0; 4])],
+    );
+    write_package(
+        &fx.mods,
+        "empty.package",
+        vec![(id(PROP_TYPE_ID, 9), vec![0; 4])],
+    );
+    let report = run(&fx);
+    assert_eq!(
+        only_class(&report, "empty.package"),
+        ResourceClass::Identical
+    );
+}
