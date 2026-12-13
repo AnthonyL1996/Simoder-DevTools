@@ -13,8 +13,37 @@ cargo run --release --bin simoder-convert -- inspect `
 ```
 
 `--vanilla` and `--mods` accept files or directories (searched recursively for `*.package`) and
-may be repeated. The vanilla packages are the user's own installation, read in place. The tool
-refuses to write its report inside a SimCity installation.
+may be repeated. The vanilla packages are the user's own installation, read in place.
+
+**The vanilla packages must be unmodified.** Some legacy mods are installed by editing a retail
+package in place, keeping its name. Pointing `--vanilla` at such an install makes every
+comparison relative to that edit: the edit itself is invisible, and other mods look like changes
+against it. Use a clean install, or restore the original packages first. The report lists the
+reference packages under `vanilla_package_names`, so a result can be traced back to its baseline.
+
+## Untrusted input
+
+Mod packages are treated as untrusted. A package index declares each resource's decoded size,
+and decoding allocates that much up front, so every read is bounded by `ReadLimits`:
+
+| Limit | Default | Over the limit |
+| --- | --- | --- |
+| `max_package_bytes` | 1 GiB on disk | Package refused |
+| `max_entries` | 1 Mi index entries | Package refused |
+| `max_package_decoded_bytes` | 4 GiB declared in total | Package refused |
+| `max_resource_bytes` | 256 MiB declared per resource | Resource refused (`resource_too_large`); also applied to vanilla copies |
+
+Payloads are decoded one at a time, and duplicated TGIs keep only a digest per copy, so memory
+stays near the largest single resource. Library callers can pass their own limits to
+`inspect_with_limits`.
+
+## Report output
+
+The JSON report is never written inside a SimCity installation: a directory holding
+`SimCity.exe` or `SimCity/SimCity.exe`, checked on the canonical path, so symlinks, junctions
+and `..` are resolved first. An existing target that is a link into an install is refused too.
+The report is written to a temporary file in the same directory and renamed into place, so a
+link at the target path is replaced, never written through.
 
 ## Classification
 
@@ -30,7 +59,7 @@ reference, after RefPack decompression.
 | `identical` | Byte-identical to vanilla. | Dropped. |
 | `equivalent` | PROP with the same typed values in a different order or encoding. | Dropped. |
 | `blank` | The stored payload is entirely zero bytes and either fails to decode or is longer than 4 bytes (seen in a real mod whose tool wrote index entries but no data). Exactly 4 zero bytes is a valid empty property list and is compared normally. | Dropped, so the vanilla resource stays in effect. |
-| refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), or an unreadable resource or package. | Not exported. |
+| refused | Package-info header TGI (`0x00B1B104:0x40404000:*`), an unreadable resource or package, or anything over a read limit. | Not exported. |
 
 Unchanged game data is never re-exported, which is why `identical` and `equivalent` resources are
 dropped rather than copied.

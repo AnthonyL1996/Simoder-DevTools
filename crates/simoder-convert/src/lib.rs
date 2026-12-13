@@ -3,7 +3,7 @@
 
 //! Host-only inspection of legacy SimCity (2013) `.package` mods for conversion to Simoder mods.
 //!
-//! [`inspect`] compares every resource of every mod package against the same TGI in a local
+//! [`inspect()`] compares every resource of every mod package against the same TGI in a local
 //! vanilla reference (the user's own retail packages, read in place) and classifies it:
 //!
 //! | [`ResourceClass`] | Meaning | Conversion target |
@@ -20,13 +20,22 @@
 //!
 //! The report carries TGIs, property hashes, scalar values and SHA-256 digests only: never
 //! resource payloads. Nothing is written next to the inputs.
+//!
+//! Mod packages are untrusted: they are read within [`ReadLimits`], and anything over a limit is
+//! refused rather than allocated. The vanilla reference must be the user's **unmodified** retail
+//! packages; a modified install makes every comparison relative to that modification.
 
 pub mod classify;
 pub mod inspect;
+pub mod output;
 pub mod source;
 
 pub use classify::{PropertyChange, ResourceClass, classify_resource};
-pub use inspect::{Conflict, ConversionTarget, InspectReport, ModReport, ResourceReport, inspect};
+pub use inspect::{
+    Conflict, ConversionTarget, InspectReport, ModReport, ReadLimits, ResourceReport, inspect,
+    inspect_with_limits,
+};
+pub use output::{OutputError, is_inside_game_install, write_report_file};
 pub use source::{
     PackageSource, RefusalReason, SourceError, VanillaIndex, collect_packages, keep_newest_versions,
 };

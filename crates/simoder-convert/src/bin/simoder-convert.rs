@@ -3,26 +3,40 @@
 //! Host-only CLI (`simoder-convert`) that classifies legacy `.package` mods for conversion to Simoder mods.
 
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use simoder_convert::{VanillaIndex, collect_packages, inspect, keep_newest_versions};
+use simoder_convert::{
+    InspectReport, ModReport, PackageSource, SourceError, VanillaIndex, collect_packages, inspect,
+    is_inside_game_install, keep_newest_versions, write_report_file,
+};
 
 const USAGE: &str = "\
 Usage:
   simoder-convert inspect --vanilla <file-or-dir>... --mods <file-or-dir>... [--json <report.json>]
 
 Compares every resource of every mod .package with the same TGI in the vanilla packages
-and prints how each mod would convert. Inputs are only read. --vanilla and --mods may be
-repeated; directories are searched recursively for *.package. Of vanilla packages named
-<Family>_<version>.package, only the newest version of each family is used. Mods are taken
-in alphabetical file-name order, the legacy load order.";
+and prints how each mod would convert. Inputs are only read. --vanilla must point at the
+game's own, unmodified packages: a modified install makes every comparison relative to that
+modification. --vanilla and --mods may be repeated; directories are searched recursively for
+*.package. Of vanilla packages named <Family>_<version>.package, only the newest version of
+each family is used. Mods are taken in alphabetical file-name order, the legacy load order.
+The report is never written inside a SimCity installation.";
+
+/// Parsed `inspect` arguments.
+struct InspectArgs {
+    vanilla: Vec<PathBuf>,
+    mods: Vec<PathBuf>,
+    json: Option<PathBuf>,
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("inspect") => run_inspect(&args[1..]),
+        Some("inspect") => match parse_inspect_args(&args[1..]) {
+            Ok(parsed) => run_inspect(&parsed),
+            Err(message) => usage_error(&message),
+        },
         Some("-h" | "--help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -31,66 +45,104 @@ fn main() -> ExitCode {
     }
 }
 
+/// @summary Print a usage error.
+/// @param message What was wrong.
+/// @return Exit code 2.
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("error: {message}\n\n{USAGE}");
     ExitCode::from(2)
 }
 
-fn run_inspect(args: &[String]) -> ExitCode {
-    let mut vanilla_inputs: Vec<PathBuf> = Vec::new();
-    let mut mod_inputs: Vec<PathBuf> = Vec::new();
-    let mut json_out: Option<PathBuf> = None;
+/// @summary Print a runtime error.
+/// @param message What failed.
+/// @return Exit code 1.
+fn failure(message: impl std::fmt::Display) -> ExitCode {
+    eprintln!("error: {message}");
+    ExitCode::FAILURE
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let Some(value) = args.get(i + 1) else {
-            return usage_error(&format!("{} needs a value", args[i]));
-        };
-        match args[i].as_str() {
-            "--vanilla" => vanilla_inputs.push(PathBuf::from(value)),
-            "--mods" => mod_inputs.push(PathBuf::from(value)),
-            "--json" => json_out = Some(PathBuf::from(value)),
-            other => return usage_error(&format!("unknown option {other}")),
-        }
-        i += 2;
-    }
-    if vanilla_inputs.is_empty() || mod_inputs.is_empty() {
-        return usage_error("both --vanilla and --mods are required");
-    }
-    if let Some(path) = &json_out
-        && is_inside_game_install(path)
-    {
-        eprintln!(
-            "error: refusing to write the report into a SimCity installation: {}",
-            path.display()
-        );
-        return ExitCode::FAILURE;
-    }
-
-    let mut superseded = Vec::new();
-    let result = collect_packages(&vanilla_inputs)
-        .and_then(|found| {
-            let (kept, older) = keep_newest_versions(found);
-            superseded = older;
-            VanillaIndex::open(kept)
-        })
-        .and_then(|vanilla| Ok((vanilla, collect_packages(&mod_inputs)?)));
-    let (vanilla, mods) = match result {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+/// @summary Parse `inspect` options.
+/// @param args Arguments after the subcommand.
+/// @return The options, or a usage message.
+fn parse_inspect_args(args: &[String]) -> Result<InspectArgs, String> {
+    let mut parsed = InspectArgs {
+        vanilla: Vec::new(),
+        mods: Vec::new(),
+        json: None,
     };
-    if !superseded.is_empty() {
+    for pair in args.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(format!("{} needs a value", pair[0]));
+        };
+        let value = PathBuf::from(value);
+        match flag.as_str() {
+            "--vanilla" => parsed.vanilla.push(value),
+            "--mods" => parsed.mods.push(value),
+            "--json" => parsed.json = Some(value),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    if parsed.vanilla.is_empty() || parsed.mods.is_empty() {
+        return Err("both --vanilla and --mods are required".to_owned());
+    }
+    Ok(parsed)
+}
+
+/// @summary Run `inspect`: load inputs, print the summary, write the JSON report.
+/// @param args Parsed options.
+/// @return Process exit code.
+fn run_inspect(args: &InspectArgs) -> ExitCode {
+    // Check the report path before the slow part, so a bad path fails fast.
+    if let Some(path) = &args.json {
+        match is_inside_game_install(path) {
+            Ok(false) => {}
+            Ok(true) => {
+                return failure(format!(
+                    "refusing to write the report into a SimCity installation: {}",
+                    path.display()
+                ));
+            }
+            Err(e) => return failure(e),
+        }
+    }
+    let (vanilla, mods, superseded) = match load_inputs(args) {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    };
+    if superseded > 0 {
         println!(
-            "vanilla: skipped {} older versioned packages (newest version of each kept)",
-            superseded.len()
+            "vanilla: skipped {superseded} older versioned packages (newest version of each kept)"
         );
     }
-
     let report = inspect(&vanilla, &mods);
+    print_summary(&report);
+    match &args.json {
+        Some(path) => match write_json(&report, path) {
+            Ok(()) => {
+                println!("report: {}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => failure(e),
+        },
+        None => ExitCode::SUCCESS,
+    }
+}
 
+/// @summary Collect and open the vanilla reference and the mod packages.
+/// @param args Parsed options.
+/// @return The vanilla index, the mods in load order, and how many older vanilla versions were skipped.
+fn load_inputs(
+    args: &InspectArgs,
+) -> Result<(VanillaIndex, Vec<PackageSource>, usize), SourceError> {
+    let (kept, superseded) = keep_newest_versions(collect_packages(&args.vanilla)?);
+    let vanilla = VanillaIndex::open(kept)?;
+    let mods = collect_packages(&args.mods)?;
+    Ok((vanilla, mods, superseded.len()))
+}
+
+/// @summary Print the per-mod summary, conflicts and totals.
+/// @param report The finished report.
+fn print_summary(report: &InspectReport) {
     println!(
         "vanilla: {} packages, {} resources; mods: {}",
         report.vanilla_packages,
@@ -98,27 +150,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
         report.mods.len()
     );
     for m in &report.mods {
-        let counts: Vec<String> = m.counts.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        println!(
-            "{:>4}  {:<18}  {}  [{}]",
-            m.load_order,
-            m.target.name(),
-            m.name,
-            counts.join(" ")
-        );
-        if let Some(reason) = &m.refused {
-            println!("      refused: {reason:?}");
-        }
-        let differing = m
-            .resources
-            .iter()
-            .filter(|r| r.shadowed_copies_differ)
-            .count();
-        if differing > 0 {
-            println!(
-                "      review: {differing} TGI(s) have later, differing copies the game never loads"
-            );
-        }
+        print_mod(m);
     }
     println!(
         "conflicts: {} TGIs touched by more than one mod",
@@ -130,34 +162,40 @@ fn run_inspect(args: &[String]) -> ExitCode {
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
     println!("totals: {}", totals.join(" "));
-
-    if let Some(path) = json_out {
-        let json = match serde_json::to_vec_pretty(&report) {
-            Ok(j) => j,
-            Err(e) => {
-                eprintln!("error: cannot serialize report: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-        if let Err(e) = fs::write(&path, json) {
-            eprintln!("error: cannot write {}: {e}", path.display());
-            return ExitCode::FAILURE;
-        }
-        println!("report: {}", path.display());
-    }
-    ExitCode::SUCCESS
 }
 
-/// True when `path` or any ancestor directory holds `SimCity.exe`.
-fn is_inside_game_install(path: &Path) -> bool {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir()
-            .map(|d| d.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    absolute.ancestors().skip(1).any(|dir| {
-        dir.join("SimCity.exe").is_file() || dir.join("SimCity").join("SimCity.exe").is_file()
-    })
+/// @summary Print one mod's line, plus refusal and review notes.
+/// @param m The mod's report.
+fn print_mod(m: &ModReport) {
+    let counts: Vec<String> = m.counts.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!(
+        "{:>4}  {:<18}  {}  [{}]",
+        m.load_order,
+        m.target.name(),
+        m.name,
+        counts.join(" ")
+    );
+    if let Some(reason) = &m.refused {
+        println!("      refused: {reason:?}");
+    }
+    let differing = m
+        .resources
+        .iter()
+        .filter(|r| r.shadowed_copies_differ)
+        .count();
+    if differing > 0 {
+        println!(
+            "      review: {differing} TGI(s) have later, differing copies the game never loads"
+        );
+    }
+}
+
+/// @summary Serialize the report and write it outside any SimCity installation.
+/// @param report The finished report.
+/// @param path Target file.
+/// @return Error text on failure.
+fn write_json(report: &InspectReport, path: &std::path::Path) -> Result<(), String> {
+    let json =
+        serde_json::to_vec_pretty(report).map_err(|e| format!("cannot serialize report: {e}"))?;
+    write_report_file(path, &json).map_err(|e| e.to_string())
 }

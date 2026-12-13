@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use dbpf::{IndexEntry, Package, ResourceId};
+use dbpf::{IndexEntry, MemoryReadError, Package, ResourceId};
 use serde::Serialize;
 use walkdir::WalkDir;
 
@@ -50,6 +50,13 @@ pub enum RefusalReason {
     },
     /// The mod carries the package-info header TGI, which Simoder refuses to register.
     PackageInfoHeader,
+    /// A resource declares a decoded size over [`crate::ReadLimits::max_resource_bytes`].
+    ResourceTooLarge {
+        /// Decoded size declared by the package index.
+        declared: u32,
+        /// The limit in force.
+        limit: usize,
+    },
 }
 
 /// One `.package` file selected as an inspection input.
@@ -197,15 +204,32 @@ impl VanillaIndex {
         self.by_id.len()
     }
 
-    /// Decompressed payloads of every vanilla copy of `id`, in the order [`collect_packages`] gave.
-    ///
-    /// Returns the package name with each payload. An empty vector means the TGI is not vanilla.
-    pub fn read_all(&self, id: ResourceId) -> Result<Vec<(&str, Vec<u8>)>, dbpf::Error> {
+    /// File names of the vanilla packages, in lookup order.
+    pub fn package_names(&self) -> Vec<String> {
+        self.packages.iter().map(|(s, _)| s.name.clone()).collect()
+    }
+
+    /// @summary Decompressed payloads of every vanilla copy of `id`, in the order [`collect_packages`] gave.
+    /// @param id The TGI to look up.
+    /// @param max_decoded_bytes Largest decoded size accepted per copy.
+    /// @return The package name with each payload; empty when the TGI is not vanilla.
+    pub fn read_all(
+        &self,
+        id: ResourceId,
+        max_decoded_bytes: usize,
+    ) -> Result<Vec<(&str, Vec<u8>)>, MemoryReadError> {
         let Some(hits) = self.by_id.get(&id) else {
             return Ok(Vec::new());
         };
         let mut out = Vec::with_capacity(hits.len());
         for (pkg_index, entry) in hits {
+            if u64::from(entry.decompressed_size) > max_decoded_bytes as u64 {
+                return Err(MemoryReadError::LimitExceeded {
+                    id,
+                    declared: entry.decompressed_size,
+                    limit: max_decoded_bytes,
+                });
+            }
             let (source, package) = &self.packages[*pkg_index];
             out.push((source.name.as_str(), package.read(entry)?));
         }

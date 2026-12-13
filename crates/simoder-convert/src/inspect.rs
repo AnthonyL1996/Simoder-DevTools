@@ -1,8 +1,10 @@
 //! Whole-collection inspection: per-mod classification and cross-mod conflicts.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::Path;
 
-use dbpf::{Package, ResourceId};
+use dbpf::{IndexEntry, MemoryPackage, MemoryParseLimits, MemoryReadError, ResourceId};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -105,13 +107,45 @@ pub struct Conflict {
     pub same_bytes: bool,
 }
 
-/// Result of [`inspect`].
+/// Size limits for untrusted mod packages.
+///
+/// Package indexes declare their own decoded sizes, so a forged or oversized package could
+/// otherwise make the reader allocate without bound. Anything over a limit is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// Largest `.package` file read, in bytes on disk.
+    pub max_package_bytes: u64,
+    /// Most index entries one package may declare.
+    pub max_entries: u32,
+    /// Largest decoded size one resource may declare.
+    pub max_resource_bytes: usize,
+    /// Largest sum of declared decoded sizes over one package.
+    pub max_package_decoded_bytes: u64,
+}
+
+impl Default for ReadLimits {
+    /// @summary Limits far above any known SimCity mod, well below exhausting memory.
+    /// @return 1 GiB per package file, 1 Mi entries, 256 MiB per resource, 4 GiB decoded per package.
+    fn default() -> Self {
+        Self {
+            max_package_bytes: 1 << 30,
+            max_entries: 1 << 20,
+            max_resource_bytes: 256 << 20,
+            max_package_decoded_bytes: 4 << 30,
+        }
+    }
+}
+
+/// Result of [`inspect()`].
 #[derive(Debug, Clone, Serialize)]
 pub struct InspectReport {
     /// Report schema version.
     pub report_version: u32,
     /// Vanilla packages indexed.
     pub vanilla_packages: usize,
+    /// File names of the vanilla packages used as the reference, in lookup order. The
+    /// comparison is only meaningful when these are unmodified retail packages.
+    pub vanilla_package_names: Vec<String>,
     /// Distinct vanilla TGIs.
     pub vanilla_resources: usize,
     /// Mods in legacy load order.
@@ -122,14 +156,30 @@ pub struct InspectReport {
     pub totals: BTreeMap<String, usize>,
 }
 
-/// Inspect `mods` (in the order given) against `vanilla`.
+/// @summary Inspect `mods` (in the order given) against `vanilla` with default [`ReadLimits`].
+/// @param vanilla Unmodified retail packages used as the reference.
+/// @param mods Mod packages in legacy load order.
+/// @return The full report.
 pub fn inspect(vanilla: &VanillaIndex, mods: &[PackageSource]) -> InspectReport {
+    inspect_with_limits(vanilla, mods, &ReadLimits::default())
+}
+
+/// @summary Inspect `mods` against `vanilla`, refusing anything over `limits`.
+/// @param vanilla Unmodified retail packages used as the reference.
+/// @param mods Mod packages in legacy load order.
+/// @param limits Size limits for the untrusted mod packages and vanilla payloads.
+/// @return The full report.
+pub fn inspect_with_limits(
+    vanilla: &VanillaIndex,
+    mods: &[PackageSource],
+    limits: &ReadLimits,
+) -> InspectReport {
     let mut reports = Vec::with_capacity(mods.len());
     // TGI -> (mod index, sha256) for every non-dropped, non-refused resource.
     let mut touched: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
 
     for (index, source) in mods.iter().enumerate() {
-        let report = inspect_mod(vanilla, source, index + 1);
+        let report = inspect_mod(vanilla, source, index + 1, limits);
         for resource in &report.resources {
             if resource.class.as_ref().is_some_and(|c| !c.is_dropped()) {
                 touched
@@ -157,8 +207,9 @@ pub fn inspect(vanilla: &VanillaIndex, mods: &[PackageSource]) -> InspectReport 
     }
 
     InspectReport {
-        report_version: 1,
+        report_version: 2,
         vanilla_packages: vanilla.package_count(),
+        vanilla_package_names: vanilla.package_names(),
         vanilla_resources: vanilla.resource_count(),
         mods: reports,
         conflicts,
@@ -166,49 +217,84 @@ pub fn inspect(vanilla: &VanillaIndex, mods: &[PackageSource]) -> InspectReport 
     }
 }
 
-fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize) -> ModReport {
-    let package = match Package::open(&source.path) {
-        Ok(p) => p,
-        Err(e) => {
-            return ModReport {
-                load_order,
-                name: source.name.clone(),
-                target: ConversionTarget::Refused,
-                refused: Some(RefusalReason::UnreadablePackage {
-                    detail: e.to_string(),
-                }),
-                counts: BTreeMap::new(),
-                resources: Vec::new(),
-            };
-        }
+/// @summary Inspect one mod package, reading it within `limits`.
+/// @param vanilla Vanilla reference index.
+/// @param source The mod package.
+/// @param load_order 1-based legacy load position.
+/// @param limits Size limits for untrusted data.
+/// @return The mod's report; a package over a limit is refused as a whole.
+fn inspect_mod(
+    vanilla: &VanillaIndex,
+    source: &PackageSource,
+    load_order: usize,
+    limits: &ReadLimits,
+) -> ModReport {
+    let refuse_package = |detail: String| ModReport {
+        load_order,
+        name: source.name.clone(),
+        target: ConversionTarget::Refused,
+        refused: Some(RefusalReason::UnreadablePackage { detail }),
+        counts: BTreeMap::new(),
+        resources: Vec::new(),
     };
-
-    // Read every entry first so duplicate TGIs can be compared by content.
-    let reads: Vec<(ResourceId, Result<Vec<u8>, dbpf::Error>)> = package
+    let bytes = match read_package_file(&source.path, limits.max_package_bytes) {
+        Ok(b) => b,
+        Err(detail) => return refuse_package(detail),
+    };
+    let package = match MemoryPackage::parse_with_limits(
+        &bytes,
+        MemoryParseLimits {
+            max_input_bytes: bytes.len(),
+            max_entries: limits.max_entries,
+        },
+    ) {
+        Ok(p) => p,
+        Err(e) => return refuse_package(e.to_string()),
+    };
+    let declared: u64 = package
         .entries()
         .iter()
-        .map(|entry| (entry.id, package.read(entry)))
-        .collect();
-    let mut copies_of: HashMap<ResourceId, Vec<usize>> = HashMap::new();
-    for (index, (id, _)) in reads.iter().enumerate() {
-        copies_of.entry(*id).or_default().push(index);
+        .map(|e| u64::from(e.decompressed_size))
+        .sum();
+    if declared > limits.max_package_decoded_bytes {
+        return refuse_package(format!(
+            "declares {declared} decoded bytes in total, limit is {}",
+            limits.max_package_decoded_bytes
+        ));
     }
 
-    let mut resources = Vec::with_capacity(reads.len());
-    for (index, (id, read)) in reads.iter().enumerate() {
+    let entries = package.entries();
+    let mut copies_of: HashMap<ResourceId, Vec<usize>> = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        copies_of.entry(entry.id).or_default().push(index);
+    }
+    // Payloads are decoded one at a time; duplicated TGIs keep only a digest per copy.
+    let digest = |entry: &IndexEntry| {
+        package
+            .read(entry, limits.max_resource_bytes)
+            .ok()
+            .map(|b| Sha256::digest(&b))
+    };
+
+    let mut resources = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
         // Retail SimCity uses the first index entry for a TGI (verified in game, see
         // docs/package-conversion.md); later copies are shadowed and only counted.
-        let copies = &copies_of[id];
+        let copies = &copies_of[&entry.id];
         if copies[0] != index {
             continue;
         }
+        let read = package.read(entry, limits.max_resource_bytes);
+        let mut report = resource_report(&package, vanilla, entry, &read, limits);
         let shadowed = &copies[1..];
-        let mut report = resource_report(&package, vanilla, index, *id, read);
-        report.shadowed_copies = shadowed.len();
-        report.shadowed_copies_differ = shadowed.iter().any(|&i| match (&reads[i].1, read) {
-            (Ok(other), Ok(first)) => other != first,
-            _ => true,
-        });
+        if !shadowed.is_empty() {
+            let first = digest(entry);
+            report.shadowed_copies = shadowed.len();
+            report.shadowed_copies_differ = shadowed.iter().any(|&i| {
+                let other = digest(&entries[i]);
+                first.is_none() || other.is_none() || first != other
+            });
+        }
         resources.push(report);
     }
 
@@ -231,11 +317,23 @@ fn inspect_mod(vanilla: &VanillaIndex, source: &PackageSource, load_order: usize
     }
 }
 
+/// @summary Read a package file after checking its size on disk.
+/// @param path Package path.
+/// @param max_bytes Largest accepted file size.
+/// @return The file bytes, or a refusal detail.
+fn read_package_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let len = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > max_bytes {
+        return Err(format!("file is {len} bytes, limit is {max_bytes}"));
+    }
+    fs::read(path).map_err(|e| e.to_string())
+}
+
 /// A stored payload of only zero bytes that carries no content.
 ///
 /// Four zero bytes is a well-formed empty property list (entry count 0) and real game data, so
 /// an all-zero payload counts as blank only when it fails to decode or is longer than that.
-fn is_blank(package: &Package, entry: &dbpf::IndexEntry, undecodable: bool) -> bool {
+fn is_blank(package: &MemoryPackage<'_>, entry: &IndexEntry, undecodable: bool) -> bool {
     package.read_raw(entry).is_ok_and(|raw| {
         !raw.is_empty() && raw.iter().all(|&b| b == 0) && (undecodable || raw.len() > 4)
     })
@@ -271,21 +369,35 @@ fn refused(tgi: String, size: usize, sha256: String, reason: RefusalReason) -> R
 }
 
 /// @summary Classifies the first index entry of one TGI in a mod package.
-/// @param package Open mod package.
+/// @param package Parsed mod package.
 /// @param vanilla Vanilla reference index.
-/// @param index Position of the entry in the package index.
-/// @param id The entry's TGI.
-/// @param read The entry's decoded payload, or the read error.
+/// @param entry The entry's index record.
+/// @param read The entry's bounded decode result.
+/// @param limits Size limits, applied to the vanilla copies as well.
 /// @return The resource report; shadowed-copy fields are left at their defaults.
 fn resource_report(
-    package: &Package,
+    package: &MemoryPackage<'_>,
     vanilla: &VanillaIndex,
-    index: usize,
-    id: ResourceId,
-    read: &Result<Vec<u8>, dbpf::Error>,
+    entry: &IndexEntry,
+    read: &Result<Vec<u8>, MemoryReadError>,
+    limits: &ReadLimits,
 ) -> ResourceReport {
+    let id = entry.id;
     let tgi = id.to_string();
-    let entry = &package.entries()[index];
+    if let Err(MemoryReadError::LimitExceeded {
+        declared, limit, ..
+    }) = read
+    {
+        return refused(
+            tgi,
+            0,
+            String::new(),
+            RefusalReason::ResourceTooLarge {
+                declared: *declared,
+                limit: *limit,
+            },
+        );
+    }
     if is_blank(package, entry, read.is_err()) {
         return ResourceReport {
             size: entry.decompressed_size as usize,
@@ -313,7 +425,7 @@ fn resource_report(
     if id.type_id == PROP_TYPE_ID && id.group == PACKAGE_INFO_GROUP_ID {
         return refused(tgi, bytes.len(), sha256, RefusalReason::PackageInfoHeader);
     }
-    let vanilla_copies = match vanilla.read_all(id) {
+    let vanilla_copies = match vanilla.read_all(id, limits.max_resource_bytes) {
         Ok(c) => c,
         Err(e) => {
             return refused(
