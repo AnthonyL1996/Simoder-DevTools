@@ -33,7 +33,8 @@ and decoding allocates that much up front, so every read is bounded by `ReadLimi
 | `max_package_decoded_bytes` | 4 GiB declared in total | Package refused |
 | `max_resource_bytes` | 256 MiB declared per resource | Resource refused (`resource_too_large`); also applied to vanilla copies |
 
-Payloads are decoded one at a time, and duplicated TGIs keep only a digest per copy, so memory
+A package file is opened once and read through a bounded reader, so a file that grows after
+its size check still cannot exceed `max_package_bytes`. Payloads are decoded one at a time, and duplicated TGIs keep only a digest per copy, so memory
 stays near the largest single resource. Library callers can pass their own limits to
 `inspect_with_limits`.
 
@@ -42,8 +43,9 @@ stays near the largest single resource. Library callers can pass their own limit
 The JSON report is never written inside a SimCity installation: a directory holding
 `SimCity.exe` or `SimCity/SimCity.exe`, checked on the canonical path, so symlinks, junctions
 and `..` are resolved first. An existing target that is a link into an install is refused too.
-The report is written to a temporary file in the same directory and renamed into place, so a
-link at the target path is replaced, never written through.
+The report is written to a new temporary file in the same directory, created exclusively under
+a random name so it can never be a pre-existing link, and renamed into place, so a link at the
+target path is replaced, never written through.
 
 ## Classification
 

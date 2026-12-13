@@ -80,8 +80,8 @@ fn a_hardlink_to_the_game_binary_is_replaced_not_written_through() {
     assert_eq!(exe(&t), b"original executable");
 }
 
-/// Create a file symlink, or return `None` where the OS refuses (Windows without the
-/// symlink privilege or developer mode).
+/// Creates a file symlink, or returns `None` where the OS refuses (Windows without the symlink
+/// privilege or developer mode).
 fn symlink_file(target: &Path, link: &Path) -> Option<()> {
     #[cfg(windows)]
     let made = std::os::windows::fs::symlink_file(target, link);
@@ -90,17 +90,69 @@ fn symlink_file(target: &Path, link: &Path) -> Option<()> {
     made.ok()
 }
 
+/// Links directory `link` to `target`: a junction on Windows, which needs no privilege, and a
+/// symlink elsewhere.
+fn dir_link(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("run mklink");
+        assert!(status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+}
+
 #[test]
-fn a_symlink_into_an_install_is_refused() {
+fn a_file_symlink_into_an_install_is_refused() {
     let t = tree();
     let link = t.out.join("report.json");
     if symlink_file(&t.game.join("SimCity.exe"), &link).is_none() {
-        eprintln!("skipped: cannot create symlinks here");
+        // CI sets this so the case cannot silently pass without running.
+        assert!(
+            std::env::var_os("SIMODER_REQUIRE_SYMLINKS").is_none(),
+            "SIMODER_REQUIRE_SYMLINKS is set but this runner cannot create symlinks"
+        );
+        eprintln!("SKIPPED a_file_symlink_into_an_install_is_refused: no symlink privilege");
         return;
     }
     assert!(is_inside_game_install(&link).unwrap());
     assert!(write_report_file(&link, b"{}").is_err());
     assert_eq!(exe(&t), b"original executable");
+}
+
+#[test]
+fn a_directory_link_into_an_install_is_refused() {
+    let t = tree();
+    let link = t.out.join("data");
+    dir_link(&t.game.join("SimCityData"), &link);
+    let path = link.join("report.json");
+    assert!(is_inside_game_install(&path).unwrap());
+    assert!(write_report_file(&path, b"{}").is_err());
+    assert!(!t.game.join("SimCityData").join("report.json").exists());
+}
+
+#[test]
+fn links_planted_at_a_guessable_temp_name_are_not_written_through() {
+    let t = tree();
+    let path = t.out.join("report.json");
+    // The previous writer used `.<name>.<pid>.tmp`; plant a link to the game binary there.
+    let planted = t
+        .out
+        .join(format!(".report.json.{}.tmp", std::process::id()));
+    fs::hard_link(t.game.join("SimCity.exe"), &planted).unwrap();
+    write_report_file(&path, b"{}").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+    assert_eq!(exe(&t), b"original executable");
+    // Only the report and the planted link remain: the random temp file was renamed away.
+    assert_eq!(fs::read_dir(&t.out).unwrap().count(), 2);
 }
 
 #[test]

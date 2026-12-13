@@ -45,25 +45,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// @summary Print a usage error.
-/// @param message What was wrong.
-/// @return Exit code 2.
+/// Print a usage error.
+///
+/// Returns exit code 2.
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("error: {message}\n\n{USAGE}");
     ExitCode::from(2)
 }
 
-/// @summary Print a runtime error.
-/// @param message What failed.
-/// @return Exit code 1.
+/// Print a runtime error.
+///
+/// Returns exit code 1.
 fn failure(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("error: {message}");
     ExitCode::FAILURE
 }
 
-/// @summary Parse `inspect` options.
-/// @param args Arguments after the subcommand.
-/// @return The options, or a usage message.
+/// Parse `inspect` options.
+///
+/// Returns the options, or a usage message.
 fn parse_inspect_args(args: &[String]) -> Result<InspectArgs, String> {
     let mut parsed = InspectArgs {
         vanilla: Vec::new(),
@@ -88,9 +88,9 @@ fn parse_inspect_args(args: &[String]) -> Result<InspectArgs, String> {
     Ok(parsed)
 }
 
-/// @summary Run `inspect`: load inputs, print the summary, write the JSON report.
-/// @param args Parsed options.
-/// @return Process exit code.
+/// Run `inspect`: load inputs, print the summary, write the JSON report.
+///
+/// Returns process exit code.
 fn run_inspect(args: &InspectArgs) -> ExitCode {
     // Check the report path before the slow part, so a bad path fails fast.
     if let Some(path) = &args.json {
@@ -128,9 +128,9 @@ fn run_inspect(args: &InspectArgs) -> ExitCode {
     }
 }
 
-/// @summary Collect and open the vanilla reference and the mod packages.
-/// @param args Parsed options.
-/// @return The vanilla index, the mods in load order, and how many older vanilla versions were skipped.
+/// Collect and open the vanilla reference and the mod packages.
+///
+/// Returns the vanilla index, the mods in load order, and how many older vanilla versions were skipped.
 fn load_inputs(
     args: &InspectArgs,
 ) -> Result<(VanillaIndex, Vec<PackageSource>, usize), SourceError> {
@@ -140,8 +140,7 @@ fn load_inputs(
     Ok((vanilla, mods, superseded.len()))
 }
 
-/// @summary Print the per-mod summary, conflicts and totals.
-/// @param report The finished report.
+/// Print the per-mod summary, conflicts and totals.
 fn print_summary(report: &InspectReport) {
     println!(
         "vanilla: {} packages, {} resources; mods: {}",
@@ -164,8 +163,7 @@ fn print_summary(report: &InspectReport) {
     println!("totals: {}", totals.join(" "));
 }
 
-/// @summary Print one mod's line, plus refusal and review notes.
-/// @param m The mod's report.
+/// Print one mod's line, plus refusal and review notes.
 fn print_mod(m: &ModReport) {
     let counts: Vec<String> = m.counts.iter().map(|(k, v)| format!("{k}={v}")).collect();
     println!(
@@ -190,10 +188,9 @@ fn print_mod(m: &ModReport) {
     }
 }
 
-/// @summary Serialize the report and write it outside any SimCity installation.
-/// @param report The finished report.
-/// @param path Target file.
-/// @return Error text on failure.
+/// Serialize the report and write it outside any SimCity installation.
+///
+/// Returns error text on failure.
 fn write_json(report: &InspectReport, path: &std::path::Path) -> Result<(), String> {
     let json =
         serde_json::to_vec_pretty(report).map_err(|e| format!("cannot serialize report: {e}"))?;

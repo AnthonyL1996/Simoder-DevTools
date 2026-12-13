@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use dbpf::{IndexEntry, MemoryPackage, MemoryParseLimits, MemoryReadError, ResourceId};
@@ -124,8 +125,8 @@ pub struct ReadLimits {
 }
 
 impl Default for ReadLimits {
-    /// @summary Limits far above any known SimCity mod, well below exhausting memory.
-    /// @return 1 GiB per package file, 1 Mi entries, 256 MiB per resource, 4 GiB decoded per package.
+    /// Limits far above any known SimCity mod, well below exhausting memory: 1 GiB per package
+    /// file, 1 Mi index entries, 256 MiB per resource and 4 GiB decoded per package.
     fn default() -> Self {
         Self {
             max_package_bytes: 1 << 30,
@@ -156,19 +157,16 @@ pub struct InspectReport {
     pub totals: BTreeMap<String, usize>,
 }
 
-/// @summary Inspect `mods` (in the order given) against `vanilla` with default [`ReadLimits`].
-/// @param vanilla Unmodified retail packages used as the reference.
-/// @param mods Mod packages in legacy load order.
-/// @return The full report.
+/// Inspect `mods` (in the order given) against `vanilla` with default [`ReadLimits`].
+///
+/// Returns the full report.
 pub fn inspect(vanilla: &VanillaIndex, mods: &[PackageSource]) -> InspectReport {
     inspect_with_limits(vanilla, mods, &ReadLimits::default())
 }
 
-/// @summary Inspect `mods` against `vanilla`, refusing anything over `limits`.
-/// @param vanilla Unmodified retail packages used as the reference.
-/// @param mods Mod packages in legacy load order.
-/// @param limits Size limits for the untrusted mod packages and vanilla payloads.
-/// @return The full report.
+/// Inspect `mods` against `vanilla`, refusing anything over `limits`.
+///
+/// Returns the full report.
 pub fn inspect_with_limits(
     vanilla: &VanillaIndex,
     mods: &[PackageSource],
@@ -217,12 +215,9 @@ pub fn inspect_with_limits(
     }
 }
 
-/// @summary Inspect one mod package, reading it within `limits`.
-/// @param vanilla Vanilla reference index.
-/// @param source The mod package.
-/// @param load_order 1-based legacy load position.
-/// @param limits Size limits for untrusted data.
-/// @return The mod's report; a package over a limit is refused as a whole.
+/// Inspect one mod package, reading it within `limits`.
+///
+/// Returns the mod's report; a package over a limit is refused as a whole.
 fn inspect_mod(
     vanilla: &VanillaIndex,
     source: &PackageSource,
@@ -317,16 +312,36 @@ fn inspect_mod(
     }
 }
 
-/// @summary Read a package file after checking its size on disk.
-/// @param path Package path.
-/// @param max_bytes Largest accepted file size.
-/// @return The file bytes, or a refusal detail.
+/// Reads a package file of at most `max_bytes`.
+///
+/// The file is opened once; the size is checked on that handle and the read itself is bounded,
+/// so a file that grows or is swapped after the check still cannot exceed the limit.
+///
+/// Returns the file bytes, or a refusal detail.
 fn read_package_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let len = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if len > max_bytes {
-        return Err(format!("file is {len} bytes, limit is {max_bytes}"));
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    read_bounded(file, len, max_bytes)
+}
+
+/// Reads at most `max_bytes` from `reader`, refusing anything longer.
+///
+/// `declared_len` is the size reported for the source before reading; it is only used to refuse
+/// early and to size the buffer. The bound is enforced on the bytes actually read.
+fn read_bounded(reader: impl Read, declared_len: u64, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let too_large = |len: u64| format!("file is {len} bytes, limit is {max_bytes}");
+    if declared_len > max_bytes {
+        return Err(too_large(declared_len));
     }
-    fs::read(path).map_err(|e| e.to_string())
+    let mut bytes = Vec::with_capacity(usize::try_from(declared_len).unwrap_or(0));
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large(bytes.len() as u64));
+    }
+    Ok(bytes)
 }
 
 /// A stored payload of only zero bytes that carries no content.
@@ -340,9 +355,9 @@ fn is_blank(package: &MemoryPackage<'_>, entry: &IndexEntry, undecodable: bool) 
 }
 
 impl ResourceReport {
-    /// @summary An empty report for one TGI, filled in by the caller.
-    /// @param tgi The resource key as text.
-    /// @return A report with no class, no refusal and zero counts.
+    /// An empty report for one TGI, filled in by the caller.
+    ///
+    /// Returns a report with no class, no refusal and zero counts.
     fn new(tgi: String) -> Self {
         Self {
             tgi,
@@ -368,13 +383,9 @@ fn refused(tgi: String, size: usize, sha256: String, reason: RefusalReason) -> R
     }
 }
 
-/// @summary Classifies the first index entry of one TGI in a mod package.
-/// @param package Parsed mod package.
-/// @param vanilla Vanilla reference index.
-/// @param entry The entry's index record.
-/// @param read The entry's bounded decode result.
-/// @param limits Size limits, applied to the vanilla copies as well.
-/// @return The resource report; shadowed-copy fields are left at their defaults.
+/// Classifies the first index entry of one TGI in a mod package.
+///
+/// Returns the resource report; shadowed-copy fields are left at their defaults.
 fn resource_report(
     package: &MemoryPackage<'_>,
     vanilla: &VanillaIndex,
@@ -472,5 +483,28 @@ fn target_for(resources: &[ResourceReport]) -> ConversionTarget {
         (true, false) => ConversionTarget::AuthoringPatches,
         (false, true) => ConversionTarget::RawResources,
         (true, true) => ConversionTarget::Split,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_bounded;
+
+    #[test]
+    fn bounded_read_refuses_a_source_that_grew_after_the_size_check() {
+        // The size check saw 8 bytes; the source now yields 64.
+        let grown = [7u8; 64];
+        assert!(read_bounded(&grown[..], 8, 16).is_err());
+    }
+
+    #[test]
+    fn bounded_read_accepts_exactly_the_limit() {
+        let data = [1u8; 16];
+        assert_eq!(read_bounded(&data[..], 16, 16).unwrap(), data);
+    }
+
+    #[test]
+    fn bounded_read_refuses_early_on_the_declared_size() {
+        assert!(read_bounded(&[][..], 17, 16).is_err());
     }
 }

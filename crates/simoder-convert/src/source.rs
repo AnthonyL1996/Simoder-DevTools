@@ -209,10 +209,14 @@ impl VanillaIndex {
         self.packages.iter().map(|(s, _)| s.name.clone()).collect()
     }
 
-    /// @summary Decompressed payloads of every vanilla copy of `id`, in the order [`collect_packages`] gave.
-    /// @param id The TGI to look up.
-    /// @param max_decoded_bytes Largest decoded size accepted per copy.
-    /// @return The package name with each payload; empty when the TGI is not vanilla.
+    /// Decompressed payloads of every vanilla copy of `id`, in the order [`collect_packages`] gave.
+    ///
+    /// Returns the package name with each payload; empty when the TGI is not vanilla.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryReadError::LimitExceeded`] when a copy declares more than
+    /// `max_decoded_bytes`, and [`MemoryReadError::Decode`] when a copy cannot be decoded.
     pub fn read_all(
         &self,
         id: ResourceId,
