@@ -2,7 +2,7 @@
 
 - Developer executables, authoring toolchains, IDE support and example mods belong to this repository; do not embed them into the Simoder runtime distribution.
 - Put exploratory analyses, audits and raw investigation reports in ignored `.analysis/`. Maintain public guides and API contracts in `docs/`.
-- Use Doxygen-style code comments with `@summary` and relevant parameter/return annotations. Do not leave TODO placeholders.
+- Use idiomatic Rustdoc for Rust code: `///` with Markdown, and `# Arguments`, `# Returns`, `# Errors` or `# Panics` sections where useful. Use Doxygen `@summary`/`@param`/`@return` only in C/C++ files. Do not leave TODO placeholders.
 - Preserve local changes and do not push or publish without explicit user instruction.
 - Prefix shell commands with `rtk`; follow `C:/Users/dawid/.codex/RTK.md`.
 
